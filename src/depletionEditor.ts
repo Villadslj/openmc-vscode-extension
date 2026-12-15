@@ -1,41 +1,23 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { DepletionParser, DepletionData } from './depletionParser';
+import { FileRenderer } from './editorRouter';
 
-export class DepletionEditorProvider implements vscode.CustomReadonlyEditorProvider {
+export class DepletionEditorProvider implements FileRenderer {
     constructor(private readonly context: vscode.ExtensionContext) {}
 
-    async openCustomDocument(
-        uri: vscode.Uri,
-        openContext: vscode.CustomDocumentOpenContext,
-        token: vscode.CancellationToken
-    ): Promise<vscode.CustomDocument> {
-        return { uri, dispose: () => {} };
-    }
-
-    async resolveCustomEditor(
-        document: vscode.CustomDocument,
-        webviewPanel: vscode.WebviewPanel,
-        token: vscode.CancellationToken
-    ): Promise<void> {
-        webviewPanel.webview.options = {
-            enableScripts: true,
-            localResourceRoots: [
-                vscode.Uri.file(path.join(this.context.extensionPath, 'node_modules'))
-            ]
-        };
-
+    async render(uri: vscode.Uri, webviewPanel: vscode.WebviewPanel): Promise<void> {
         try {
             const parser = new DepletionParser();
-            if (!(await parser.isDepletionFile(document.uri.fsPath))) {
+            if (!(await parser.isDepletionFile(uri.fsPath))) {
                 webviewPanel.webview.html = this.getErrorContent(
-                    `"${path.basename(document.uri.fsPath)}" is not an OpenMC depletion results file. ` +
-                    `If it is a statepoint file, open it with the "OpenMC Statepoint Viewer" instead.`
+                    `"${path.basename(uri.fsPath)}" is not an OpenMC depletion results file. ` +
+                    `Use "OpenMC: Open File (auto-detect)" to open it with the matching viewer.`
                 );
                 return;
             }
-            const data = await parser.parseFile(document.uri.fsPath);
-            webviewPanel.webview.html = this.getWebviewContent(data, document.uri, webviewPanel.webview);
+            const data = await parser.parseFile(uri.fsPath);
+            webviewPanel.webview.html = this.getWebviewContent(data, uri, webviewPanel.webview);
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : String(error);
             webviewPanel.webview.html = this.getErrorContent(errorMessage);

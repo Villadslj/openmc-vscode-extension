@@ -22,3 +22,5 @@ node_modules/h5wasm/dist/iife/**
 .git/**
 .github/**
 *.vsix
+tests/**
+out/test/**

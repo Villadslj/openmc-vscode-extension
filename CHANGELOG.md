@@ -5,6 +5,14 @@ All notable changes to the OpenMC VSCode Extension will be documented in this fi
 ## [Unreleased]
 
 ### Added
+- **Summary viewer** for `summary.h5`: cross-linked, filterable tables of cells, surfaces, materials, universes, lattices, nuclides and tallies with CSV export, detail panels (cells using a surface/material/universe, distributed-cell instances, lattice universe grids) and a material composition chart
+- **Lost particle viewer** for particle restart files (`particle_*.h5`): particle state, nearest surfaces from a sibling `summary.h5`, and a copyable `openmc --restart` command
+- **OpenMC: Show Lost Particles in Folder**: aggregate view of all lost particles in a directory with counts by type, batch and nearest surface, a position scatter plot, an energy histogram and a table that opens individual files
+- **Source viewer** for `source.h5`, `surface_source.h5` (written by `surf_source_write`) and MCPL files (format 2 and 3, optionally gzip-compressed): streamed statistics over all particles, counts by particle type, surface and delayed group, histograms, position/energy scatter plots of a random sample, and a particle table
+- **Weight windows viewer** for `weight_windows.h5`: set and mesh information, per-group statistics, lower/upper/ratio heatmaps with slice selection, and axial and energy profiles through any mesh element
+- **OpenMC: Open File (auto-detect)** command and Explorer context menu entry; all viewers detect the file type from its contents (HDF5 `filetype` attribute or MCPL magic word) and show the right view
+- **OpenMC: Open Source File** command
+- Unit tests (`npm test`) with small generated fixture files (`tests/generate_fixtures.py`)
 - Restored the depletion **Activity (Bq)** column using half-lives from the chain XML referenced by `OPENMC_CHAIN_FILE`, with a bundled simplified ENDF/B-VIII.1 chain fallback
 - Total activity now sums all available decay data and reports a partial result when populated nuclides are missing half-lives
 - Restored sortable material-composition columns, added **Show all**, and validate the complete depletion nuclide index so unnamed inventory columns are not silently hidden
@@ -21,7 +29,12 @@ All notable changes to the OpenMC VSCode Extension will be documented in this fi
 - Mesh tallies now include coordinate-aware 1D line profiles through 1D, 2D or 3D meshes, with fixed-axis selectors and the same parent-nuclide aggregation and unit controls as the 2D view
 - Mesh result tables now show the selected line profile with physical coordinates and bounds instead of flattened mesh-bin indices
 
+### Changed
+- The `*.h5` "Open With..." entry is now called **OpenMC Viewer (auto-detect)**
+- The statepoint view's mesh plotting and shared helpers moved to `media/meshView.js` and `media/common.js`, and all editors open through a content-detecting router (`src/editorRouter.ts`)
+
 ### Fixed
+- The extension now loads `h5wasm` through its Node.js entry point, which is included in the packaged extension
 - Tally results are now converted from the stored sums to the true batch mean and standard deviation of the mean using `n_realizations` (previously the raw `sum` and `sum_sq` values were displayed as mean and σ)
 
 ## [0.3.0] - 2026-08-05

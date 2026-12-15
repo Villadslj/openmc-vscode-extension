@@ -1,113 +1,41 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { StatepointParser, TallyData, TallyFilter, StatepointData } from './statepointParser';
-import { DepletionParser } from './depletionParser';
-import { DepletionEditorProvider } from './depletionEditor';
+import { StatepointParser, TallyData, StatepointData } from './statepointParser';
+import { FileRenderer } from './editorRouter';
+import { mediaUri, renderErrorPage } from './webviewCommon';
 
-export class StatepointEditorProvider implements vscode.CustomReadonlyEditorProvider {
+export class StatepointEditorProvider implements FileRenderer {
     // Constants for data visualization
     private readonly MAX_CHART_DATA_POINTS = 500;
     private readonly RESULT_DISPLAY_THRESHOLD = 5;
     private readonly RESULT_EXPONENTIAL_PRECISION = 4;
     private readonly MAX_TABLE_ROWS = 100;
     private readonly MAX_INLINE_ENERGY_BINS = 50;
-    
-    constructor(
-        private readonly context: vscode.ExtensionContext,
-        private readonly depletionProvider?: DepletionEditorProvider
-    ) {}
 
-    async openCustomDocument(
-        uri: vscode.Uri,
-        openContext: vscode.CustomDocumentOpenContext,
-        token: vscode.CancellationToken
-    ): Promise<vscode.CustomDocument> {
-        return { uri, dispose: () => {} };
-    }
+    constructor(private readonly context: vscode.ExtensionContext) {}
 
-    async resolveCustomEditor(
-        document: vscode.CustomDocument,
-        webviewPanel: vscode.WebviewPanel,
-        token: vscode.CancellationToken
-    ): Promise<void> {
-        webviewPanel.webview.options = {
-            enableScripts: true,
-            localResourceRoots: [
-                vscode.Uri.file(path.join(this.context.extensionPath, 'node_modules'))
-            ]
-        };
-        const exportMessageSubscription = webviewPanel.webview.onDidReceiveMessage(async message => {
-            if (!message || message.command !== 'exportPlot') {
-                return;
-            }
-            const format = message.format === 'png' ? 'png' : message.format === 'csv' ? 'csv' : undefined;
-            if (!format || typeof message.data !== 'string') {
-                void vscode.window.showErrorMessage('Could not export plot: invalid export data.');
-                return;
-            }
-            const fallbackName = format === 'png' ? 'openmc-plot.png' : 'openmc-plot.csv';
-            const suggestedName = this.sanitizeExportFileName(
-                typeof message.fileName === 'string' ? message.fileName : fallbackName,
-                fallbackName
-            );
-            const target = await vscode.window.showSaveDialog({
-                defaultUri: vscode.Uri.file(path.join(path.dirname(document.uri.fsPath), suggestedName)),
-                filters: format === 'png'
-                    ? { 'PNG image': ['png'] }
-                    : { 'CSV data': ['csv'] }
-            });
-            if (!target) {
-                return;
-            }
-            try {
-                const bytes = format === 'png'
-                    ? this.decodePngDataUrl(message.data)
-                    : Buffer.from(message.data, 'utf8');
-                await vscode.workspace.fs.writeFile(target, bytes);
-            } catch (error) {
-                void vscode.window.showErrorMessage(
-                    `Could not export plot: ${error instanceof Error ? error.message : String(error)}`
-                );
-            }
-        });
-        webviewPanel.onDidDispose(() => exportMessageSubscription.dispose());
-
-        // Both viewers are registered for "*.h5", so the file contents decide
-        // which one actually renders. Depletion results are handed over to the
-        // depletion viewer instead of being shown as an empty statepoint.
-        if (this.depletionProvider) {
-            const probe = new DepletionParser();
-            let isDepletion = false;
-            try {
-                isDepletion = await probe.isDepletionFile(document.uri.fsPath);
-            } catch (e) {
-                isDepletion = false;
-            }
-            if (isDepletion) {
-                return this.depletionProvider.resolveCustomEditor(document, webviewPanel, token);
-            }
-        }
-
-        // Load and parse the statepoint file
+    async render(uri: vscode.Uri, webviewPanel: vscode.WebviewPanel): Promise<void> {
         try {
             const parser = new StatepointParser();
-            const data = await parser.parseFile(document.uri.fsPath);
-            
-            webviewPanel.webview.html = this.getWebviewContent(data, document.uri, webviewPanel.webview);
+            const data = await parser.parseFile(uri.fsPath);
+            webviewPanel.webview.html = this.getWebviewContent(data, uri, webviewPanel.webview);
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : String(error);
-            webviewPanel.webview.html = this.getErrorContent(errorMessage);
+            webviewPanel.webview.html = renderErrorPage(
+                'Error Loading Statepoint File',
+                errorMessage,
+                'Please ensure the file is a valid OpenMC statepoint HDF5 file.'
+            );
         }
     }
 
     private getWebviewContent(data: StatepointData, uri: vscode.Uri, webview: vscode.Webview): string {
         const fileName = path.basename(uri.fsPath);
         
-        // Get Chart.js library from node_modules
-        const chartJsPath = vscode.Uri.file(
-            path.join(this.context.extensionPath, 'node_modules', 'chart.js', 'dist', 'chart.umd.js')
-        );
-        const chartJsUri = webview.asWebviewUri(chartJsPath);
+        const extensionPath = this.context.extensionPath;
+        const chartJsUri = mediaUri(webview, extensionPath, 'node_modules', 'chart.js', 'dist', 'chart.umd.js');
+        const commonJsUri = mediaUri(webview, extensionPath, 'media', 'common.js');
+        const meshViewJsUri = mediaUri(webview, extensionPath, 'media', 'meshView.js');
         
         // Serialize tally data for JavaScript
         const talliesJson = JSON.stringify(data.tallies || []);
@@ -120,6 +48,8 @@ export class StatepointEditorProvider implements vscode.CustomReadonlyEditorProv
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${webview.cspSource} 'unsafe-inline'; style-src ${webview.cspSource} 'unsafe-inline';">
     <title>OpenMC Statepoint Viewer</title>
     <script src="${chartJsUri}"></script>
+    <script src="${commonJsUri}"></script>
+    <script src="${meshViewJsUri}"></script>
     <style>
         body {
             font-family: var(--vscode-font-family);
@@ -498,7 +428,6 @@ export class StatepointEditorProvider implements vscode.CustomReadonlyEditorProv
         let currentProfileData = null;
         let currentMeshInfo = null;
         let currentHeatmap = null;
-        const vscodeApi = acquireVsCodeApi();
         
         // Chart.js configuration for dark mode compatibility
         document.addEventListener('DOMContentLoaded', function() {
@@ -919,12 +848,6 @@ export class StatepointEditorProvider implements vscode.CustomReadonlyEditorProv
             { id: 'xz', label: 'XZ', axes: [0, 2], normal: 1 },
             { id: 'yz', label: 'YZ', axes: [1, 2], normal: 0 }
         ];
-        // Viridis-like colour anchors (perceptually uniform, colour-blind friendly)
-        const COLORMAP = [
-            [68, 1, 84], [72, 40, 120], [62, 74, 137], [49, 104, 142],
-            [38, 130, 142], [31, 158, 137], [53, 183, 121], [109, 205, 89],
-            [180, 222, 44], [253, 231, 37]
-        ];
 
         function isMeshFilter(filter) {
             return !!filter && typeof filter.type === 'string' && filter.type.toLowerCase().indexOf('mesh') !== -1;
@@ -965,12 +888,7 @@ export class StatepointEditorProvider implements vscode.CustomReadonlyEditorProv
         }
 
         function meshDims(mesh) {
-            const d = mesh.dimension || [];
-            return [
-                Number(d[0]) || 0,
-                d.length > 1 ? (Number(d[1]) || 0) : 1,
-                d.length > 2 ? (Number(d[2]) || 0) : 1
-            ];
+            return OpenMCMesh.meshDims(mesh);
         }
 
         function getMeshVisualizationInfo(tally) {
@@ -1034,39 +952,15 @@ export class StatepointEditorProvider implements vscode.CustomReadonlyEditorProv
         }
 
         function elementWidth(mesh, axis, idx, dims) {
-            if (mesh.grids && mesh.grids[axis] && mesh.grids[axis].length > idx + 1) {
-                return mesh.grids[axis][idx + 1] - mesh.grids[axis][idx];
-            }
-            if (mesh.width && isFinite(mesh.width[axis])) {
-                return mesh.width[axis];
-            }
-            if (mesh.lowerLeft && mesh.upperRight && isFinite(mesh.lowerLeft[axis]) && isFinite(mesh.upperRight[axis]) && dims[axis] > 0) {
-                return (mesh.upperRight[axis] - mesh.lowerLeft[axis]) / dims[axis];
-            }
-            return NaN;
+            return OpenMCMesh.elementWidth(mesh, axis, idx, dims);
         }
 
         function elementLow(mesh, axis, idx, dims) {
-            if (mesh.grids && mesh.grids[axis] && mesh.grids[axis].length > idx) {
-                return mesh.grids[axis][idx];
-            }
-            if (mesh.lowerLeft && isFinite(mesh.lowerLeft[axis])) {
-                const w = elementWidth(mesh, axis, idx, dims);
-                if (isFinite(w)) return mesh.lowerLeft[axis] + idx * w;
-            }
-            return NaN;
+            return OpenMCMesh.elementLow(mesh, axis, idx, dims);
         }
 
         function coordinateAt(mesh, axis, position, dims) {
-            const bounded = Math.max(0, Math.min(dims[axis], position));
-            if (bounded === dims[axis]) {
-                const last = dims[axis] - 1;
-                return elementLow(mesh, axis, last, dims) + elementWidth(mesh, axis, last, dims);
-            }
-            const idx = Math.floor(bounded);
-            const low = elementLow(mesh, axis, idx, dims);
-            const width = elementWidth(mesh, axis, idx, dims);
-            return low + (bounded - idx) * width;
+            return OpenMCMesh.coordinateAt(mesh, axis, position, dims);
         }
 
         function elementVolume(info, idxs) {
@@ -1327,10 +1221,7 @@ export class StatepointEditorProvider implements vscode.CustomReadonlyEditorProv
         }
 
         function formatCoord(value) {
-            if (!isFinite(value)) return 'n/a';
-            const abs = Math.abs(value);
-            if (abs !== 0 && (abs < 0.01 || abs >= 10000)) return value.toExponential(2);
-            return value.toFixed(2);
+            return OpenMC.formatCoord(value);
         }
 
         function selectedIndex(id) {
@@ -1667,8 +1558,7 @@ export class StatepointEditorProvider implements vscode.CustomReadonlyEditorProv
         }
 
         function csvCell(value) {
-            const text = String(value === undefined || value === null ? '' : value);
-            return /[",\\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+            return OpenMC.csvCell(value);
         }
 
         function meshExportName(kind) {
@@ -1681,14 +1571,7 @@ export class StatepointEditorProvider implements vscode.CustomReadonlyEditorProv
         }
 
         function exportCanvasPng(canvasId, fileName) {
-            const canvas = document.getElementById(canvasId);
-            if (!canvas || typeof canvas.toDataURL !== 'function') return;
-            vscodeApi.postMessage({
-                command: 'exportPlot',
-                format: 'png',
-                fileName: fileName + '.png',
-                data: canvas.toDataURL('image/png')
-            });
+            OpenMC.exportCanvasPng(canvasId, fileName);
         }
 
         function exportMeshCsv() {
@@ -1731,7 +1614,7 @@ export class StatepointEditorProvider implements vscode.CustomReadonlyEditorProv
                     ].map(csvCell).join(','));
                 }
             }
-            vscodeApi.postMessage({
+            OpenMC.post({
                 command: 'exportPlot',
                 format: 'csv',
                 fileName: meshExportName('2d') + '.csv',
@@ -1765,7 +1648,7 @@ export class StatepointEditorProvider implements vscode.CustomReadonlyEditorProv
             if (state.fixedParts.length > 0) {
                 lines.unshift('# Fixed coordinates: ' + state.fixedParts.join('; '));
             }
-            vscodeApi.postMessage({
+            OpenMC.post({
                 command: 'exportPlot',
                 format: 'csv',
                 fileName: meshExportName('1d') + '.csv',
@@ -1774,302 +1657,62 @@ export class StatepointEditorProvider implements vscode.CustomReadonlyEditorProv
         }
 
         function zoomMesh(factor, anchorA, anchorB) {
-            if (!currentHeatmap || !isFinite(factor) || factor <= 0) return;
-            const state = currentHeatmap;
-            const oldZoom = state.zoom || 1;
-            const newZoom = Math.max(1, Math.min(64, oldZoom * factor));
-            const oldWidth = state.nA / oldZoom;
-            const oldHeight = state.nB / oldZoom;
-            const newWidth = state.nA / newZoom;
-            const newHeight = state.nB / newZoom;
-            const targetA = isFinite(anchorA) ? anchorA : state.centerA;
-            const targetB = isFinite(anchorB) ? anchorB : state.centerB;
-            state.centerA = targetA + (state.centerA - targetA) * (newWidth / oldWidth);
-            state.centerB = targetB + (state.centerB - targetB) * (newHeight / oldHeight);
-            state.zoom = newZoom;
-            clampMeshViewport(state);
-            const canvas = document.getElementById('meshHeatmap');
-            if (canvas) drawHeatmap(canvas, state);
-            updateMeshStats(state);
-        }
-
-        function resetMeshZoom() {
-            if (!currentHeatmap) return;
-            currentHeatmap.zoom = 1;
-            currentHeatmap.centerA = currentHeatmap.nA / 2;
-            currentHeatmap.centerB = currentHeatmap.nB / 2;
+            if (!currentHeatmap || !OpenMCMesh.zoom(currentHeatmap, factor, anchorA, anchorB)) return;
             const canvas = document.getElementById('meshHeatmap');
             if (canvas) drawHeatmap(canvas, currentHeatmap);
             updateMeshStats(currentHeatmap);
         }
 
-        function clampMeshViewport(state) {
-            const width = state.nA / state.zoom;
-            const height = state.nB / state.zoom;
-            state.centerA = Math.max(width / 2, Math.min(state.nA - width / 2, state.centerA));
-            state.centerB = Math.max(height / 2, Math.min(state.nB - height / 2, state.centerB));
+        function resetMeshZoom() {
+            if (!currentHeatmap) return;
+            OpenMCMesh.resetZoom(currentHeatmap);
+            const canvas = document.getElementById('meshHeatmap');
+            if (canvas) drawHeatmap(canvas, currentHeatmap);
+            updateMeshStats(currentHeatmap);
         }
 
         function heatmapRange(state) {
-            let min = Infinity;
-            let max = -Infinity;
-            let minPositive = Infinity;
-            for (let b = 0; b < state.nB; b++) {
-                for (let a = 0; a < state.nA; a++) {
-                    const v = state.values[b][a];
-                    if (!isFinite(v)) continue;
-                    if (v < min) min = v;
-                    if (v > max) max = v;
-                    if (v > 0 && v < minPositive) minPositive = v;
-                }
-            }
-            return { min: min, max: max, minPositive: minPositive };
-        }
-
-        function colorFor(fraction) {
-            const f = Math.max(0, Math.min(1, fraction));
-            const pos = f * (COLORMAP.length - 1);
-            const lo = Math.floor(pos);
-            const hi = Math.min(COLORMAP.length - 1, lo + 1);
-            const t = pos - lo;
-            const c = [0, 1, 2].map(function(i) {
-                return Math.round(COLORMAP[lo][i] + (COLORMAP[hi][i] - COLORMAP[lo][i]) * t);
-            });
-            return 'rgb(' + c[0] + ',' + c[1] + ',' + c[2] + ')';
-        }
-
-        function normalizedValue(value, range, logScale) {
-            if (!isFinite(value)) return null;
-            if (logScale) {
-                if (value <= 0 || !isFinite(range.minPositive)) return null;
-                const lo = Math.log10(range.minPositive);
-                const hi = Math.log10(range.max > 0 ? range.max : range.minPositive);
-                if (hi <= lo) return 0.5;
-                return (Math.log10(value) - lo) / (hi - lo);
-            }
-            if (range.max <= range.min) return 0.5;
-            return (value - range.min) / (range.max - range.min);
+            return OpenMCMesh.heatmapRange(state);
         }
 
         function drawHeatmap(canvas, state) {
-            const wrapper = canvas.parentElement;
-            const cssWidth = Math.max(360, wrapper ? wrapper.clientWidth : 600);
-            const cssHeight = 420;
-            const dpr = window.devicePixelRatio || 1;
-            canvas.width = Math.round(cssWidth * dpr);
-            canvas.height = Math.round(cssHeight * dpr);
-            canvas.style.height = cssHeight + 'px';
-
-            const ctx = canvas.getContext('2d');
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            ctx.clearRect(0, 0, cssWidth, cssHeight);
-
-            const styles = getComputedStyle(document.body);
-            const fg = (styles.getPropertyValue('--vscode-foreground') || '#cccccc').trim();
-            const border = (styles.getPropertyValue('--vscode-panel-border') || '#666666').trim();
-
-            const margin = { left: 70, right: 100, top: 20, bottom: 50 };
-            const plotWidth = Math.max(10, cssWidth - margin.left - margin.right);
-            const plotHeight = Math.max(10, cssHeight - margin.top - margin.bottom);
-
             const info = state.info;
-            const range = heatmapRange(state);
-            const logScale = state.colorScale === 'logarithmic';
-
-            clampMeshViewport(state);
-            const viewWidth = state.nA / state.zoom;
-            const viewHeight = state.nB / state.zoom;
-            const startA = state.centerA - viewWidth / 2;
-            const endA = state.centerA + viewWidth / 2;
-            const startB = state.centerB - viewHeight / 2;
-            const endB = state.centerB + viewHeight / 2;
-            const cellW = plotWidth / viewWidth;
-            const cellH = plotHeight / viewHeight;
-
-            ctx.font = '11px sans-serif';
-            ctx.fillStyle = fg;
-            ctx.strokeStyle = border;
-
-            ctx.save();
-            ctx.beginPath();
-            ctx.rect(margin.left, margin.top, plotWidth, plotHeight);
-            ctx.clip();
-            for (let b = Math.floor(startB); b < Math.ceil(endB); b++) {
-                if (b < 0 || b >= state.nB) continue;
-                for (let a = Math.floor(startA); a < Math.ceil(endA); a++) {
-                    if (a < 0 || a >= state.nA) continue;
-                    const fraction = normalizedValue(state.values[b][a], range, logScale);
-                    // y is drawn bottom-up so the physical axis increases upwards
-                    const x = margin.left + (a - startA) * cellW;
-                    const y = margin.top + (endB - b - 1) * cellH;
-                    if (fraction === null) {
-                        ctx.fillStyle = 'rgba(128,128,128,0.25)';
-                    } else {
-                        ctx.fillStyle = colorFor(fraction);
-                    }
-                    ctx.fillRect(x, y, Math.ceil(cellW) + 0.5, Math.ceil(cellH) + 0.5);
-                }
-            }
-            ctx.restore();
-
-            ctx.strokeStyle = border;
-            ctx.strokeRect(margin.left, margin.top, plotWidth, plotHeight);
-
-            // Axis ticks in physical coordinates
-            ctx.fillStyle = fg;
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'top';
-            const xTicks = Math.min(6, Math.max(1, Math.ceil(viewWidth)));
-            for (let t = 0; t <= xTicks; t++) {
-                const position = startA + t * viewWidth / xTicks;
-                const x = margin.left + t * plotWidth / xTicks;
-                const coord = coordinateAt(info.mesh, state.axisA, position, info.dims);
-                ctx.beginPath();
-                ctx.moveTo(x, margin.top + plotHeight);
-                ctx.lineTo(x, margin.top + plotHeight + 4);
-                ctx.stroke();
-                ctx.fillText(formatCoord(coord), x, margin.top + plotHeight + 6);
-            }
-
-            ctx.textAlign = 'right';
-            ctx.textBaseline = 'middle';
-            const yTicks = Math.min(6, Math.max(1, Math.ceil(viewHeight)));
-            for (let t = 0; t <= yTicks; t++) {
-                const position = startB + t * viewHeight / yTicks;
-                const y = margin.top + plotHeight - t * plotHeight / yTicks;
-                const coord = coordinateAt(info.mesh, state.axisB, position, info.dims);
-                ctx.beginPath();
-                ctx.moveTo(margin.left - 4, y);
-                ctx.lineTo(margin.left, y);
-                ctx.stroke();
-                ctx.fillText(formatCoord(coord), margin.left - 6, y);
-            }
-
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'bottom';
-            ctx.fillText(AXIS_NAMES[state.axisA] + ' (cm)', margin.left + plotWidth / 2, cssHeight - 2);
-            ctx.save();
-            ctx.translate(14, margin.top + plotHeight / 2);
-            ctx.rotate(-Math.PI / 2);
-            ctx.textBaseline = 'top';
-            ctx.fillText(AXIS_NAMES[state.axisB] + ' (cm)', 0, 0);
-            ctx.restore();
-
-            drawColorBar(ctx, margin, plotHeight, cssWidth, range, logScale, fg, border);
-
-            state.plot = {
-                left: margin.left,
-                top: margin.top,
-                cellW: cellW,
-                cellH: cellH,
-                width: plotWidth,
-                height: plotHeight,
-                startA: startA,
-                endB: endB
-            };
-            attachHeatmapTooltip(canvas, state);
+            OpenMCMesh.drawHeatmap(canvas, state, {
+                axisLabel: function(axis) { return AXIS_NAMES[axis] + ' (cm)'; },
+                coordinateAt: function(axis, position) { return coordinateAt(info.mesh, axis, position, info.dims); },
+                tooltip: document.getElementById('meshTooltip'),
+                tooltipText: function(a, b) { return heatmapTooltipText(state, a, b); },
+                onWheelZoom: zoomMesh
+            });
         }
 
-        function drawColorBar(ctx, margin, plotHeight, cssWidth, range, logScale, fg, border) {
-            const barWidth = 16;
-            const barX = cssWidth - margin.right + 20;
-            const barY = margin.top;
-            const steps = 64;
-            for (let i = 0; i < steps; i++) {
-                const fraction = i / (steps - 1);
-                ctx.fillStyle = colorFor(fraction);
-                const h = plotHeight / steps;
-                ctx.fillRect(barX, barY + plotHeight - (i + 1) * h, barWidth, h + 1);
+        function heatmapTooltipText(state, a, b) {
+            const value = state.values[b][a];
+            const error = state.errors[b][a];
+            const info = state.info;
+            const idxs = [0, 0, 0];
+            idxs[state.axisA] = a;
+            idxs[state.axisB] = b;
+            idxs[state.normalAxis] = state.sliceIdx;
+
+            let text = AXIS_NAMES[state.axisA] + ' index: ' + (a + 1) + '\\n';
+            text += AXIS_NAMES[state.axisB] + ' index: ' + (b + 1) + '\\n';
+            for (let axis = 0; axis < info.nAxes; axis++) {
+                const low = elementLow(info.mesh, axis, idxs[axis], info.dims);
+                const width = elementWidth(info.mesh, axis, idxs[axis], info.dims);
+                if (isFinite(low) && isFinite(width)) {
+                    text += AXIS_NAMES[axis] + ': ' + formatCoord(low + width / 2) + ' cm\\n';
+                }
             }
-            ctx.strokeStyle = border;
-            ctx.strokeRect(barX, barY, barWidth, plotHeight);
-
-            ctx.fillStyle = fg;
-            ctx.textAlign = 'left';
-            ctx.textBaseline = 'middle';
-            const lo = logScale ? range.minPositive : range.min;
-            const hi = range.max;
-            const labels = 5;
-            for (let i = 0; i < labels; i++) {
-                const f = i / (labels - 1);
-                let value;
-                if (logScale) {
-                    if (!isFinite(lo) || !isFinite(hi) || lo <= 0 || hi <= 0) {
-                        value = NaN;
-                    } else {
-                        value = Math.pow(10, Math.log10(lo) + f * (Math.log10(hi) - Math.log10(lo)));
-                    }
-                } else {
-                    value = lo + f * (hi - lo);
-                }
-                const y = barY + plotHeight - f * plotHeight;
-                ctx.fillText(isFinite(value) ? value.toExponential(2) : 'n/a', barX + barWidth + 4, y);
+            const unitSuffix = state.unitLabel ? ' ' + state.unitLabel : '';
+            text += 'Value: ' + (isFinite(value) ? value.toExponential(4) + unitSuffix : 'n/a') + '\\n';
+            text += 'Std dev: ' + (isFinite(error) ? error.toExponential(4) + unitSuffix : 'n/a') + '\\n';
+            if (state.combinedParentCount > 0) {
+                text += 'Parents: combined ' + state.combinedParentCount + '\\n';
             }
-        }
-
-        function attachHeatmapTooltip(canvas, state) {
-            const tooltip = document.getElementById('meshTooltip');
-            if (!tooltip) return;
-            canvas.onmousemove = function(event) {
-                const rect = canvas.getBoundingClientRect();
-                const x = event.clientX - rect.left;
-                const y = event.clientY - rect.top;
-                const plot = state.plot;
-                if (!plot || x < plot.left || x > plot.left + plot.width || y < plot.top || y > plot.top + plot.height) {
-                    tooltip.style.display = 'none';
-                    return;
-                }
-                const a = Math.max(0, Math.min(state.nA - 1,
-                    Math.floor(plot.startA + (x - plot.left) / plot.cellW)));
-                const b = Math.max(0, Math.min(state.nB - 1,
-                    Math.floor(plot.endB - (y - plot.top) / plot.cellH)));
-                const value = state.values[b][a];
-                const error = state.errors[b][a];
-                const info = state.info;
-                const idxs = [0, 0, 0];
-                idxs[state.axisA] = a;
-                idxs[state.axisB] = b;
-                idxs[state.normalAxis] = state.sliceIdx;
-
-                let text = AXIS_NAMES[state.axisA] + ' index: ' + (a + 1) + '\\n';
-                text += AXIS_NAMES[state.axisB] + ' index: ' + (b + 1) + '\\n';
-                for (let axis = 0; axis < info.nAxes; axis++) {
-                    const low = elementLow(info.mesh, axis, idxs[axis], info.dims);
-                    const width = elementWidth(info.mesh, axis, idxs[axis], info.dims);
-                    if (isFinite(low) && isFinite(width)) {
-                        text += AXIS_NAMES[axis] + ': ' + formatCoord(low + width / 2) + ' cm\\n';
-                    }
-                }
-                const unitSuffix = state.unitLabel ? ' ' + state.unitLabel : '';
-                text += 'Value: ' + (isFinite(value) ? value.toExponential(4) + unitSuffix : 'n/a') + '\\n';
-                text += 'Std dev: ' + (isFinite(error) ? error.toExponential(4) + unitSuffix : 'n/a') + '\\n';
-                if (state.combinedParentCount > 0) {
-                    text += 'Parents: combined ' + state.combinedParentCount + '\\n';
-                }
-                const relError = (isFinite(value) && value !== 0 && isFinite(error)) ? (Math.abs(error / value) * 100).toFixed(2) + '%' : 'n/a';
-                text += 'Rel. error: ' + relError;
-
-                tooltip.textContent = text;
-                tooltip.style.display = 'block';
-                tooltip.style.left = Math.min(x + 12, canvas.clientWidth - 160) + 'px';
-                tooltip.style.top = (y + 12) + 'px';
-            };
-            canvas.onmouseleave = function() {
-                tooltip.style.display = 'none';
-            };
-            canvas.onwheel = function(event) {
-                event.preventDefault();
-                const rect = canvas.getBoundingClientRect();
-                const x = event.clientX - rect.left;
-                const y = event.clientY - rect.top;
-                const plot = state.plot;
-                if (!plot || x < plot.left || x > plot.left + plot.width || y < plot.top || y > plot.top + plot.height) {
-                    return;
-                }
-                const anchorA = plot.startA + (x - plot.left) / plot.cellW;
-                const anchorB = plot.endB - (y - plot.top) / plot.cellH;
-                zoomMesh(event.deltaY < 0 ? 1.25 : 0.8, anchorA, anchorB);
-            };
+            const relError = (isFinite(value) && value !== 0 && isFinite(error)) ? (Math.abs(error / value) * 100).toFixed(2) + '%' : 'n/a';
+            text += 'Rel. error: ' + relError;
+            return text;
         }
 
         function updateMeshStats(state) {
@@ -2147,48 +1790,6 @@ export class StatepointEditorProvider implements vscode.CustomReadonlyEditorProv
 </html>`;
     }
 
-    private getErrorContent(errorMessage: string): string {
-        return `<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Error Loading Statepoint File</title>
-    <style>
-        body {
-            font-family: var(--vscode-font-family);
-            color: var(--vscode-foreground);
-            background-color: var(--vscode-editor-background);
-            padding: 20px;
-        }
-        .error-container {
-            padding: 20px;
-            background-color: var(--vscode-inputValidation-errorBackground);
-            border: 1px solid var(--vscode-inputValidation-errorBorder);
-            border-radius: 5px;
-        }
-        h1 {
-            color: var(--vscode-errorForeground);
-        }
-        pre {
-            background-color: var(--vscode-editor-background);
-            padding: 10px;
-            border-radius: 3px;
-            overflow-x: auto;
-        }
-    </style>
-</head>
-<body>
-    <div class="error-container">
-        <h1>Error Loading Statepoint File</h1>
-        <p>An error occurred while trying to parse the statepoint file:</p>
-        <pre>${this.escapeHtml(errorMessage)}</pre>
-        <p>Please ensure the file is a valid OpenMC statepoint HDF5 file.</p>
-    </div>
-</body>
-</html>`;
-    }
-
     private formatLabel(key: string): string {
         return key
             .replace(/_/g, ' ')
@@ -2231,18 +1832,5 @@ export class StatepointEditorProvider implements vscode.CustomReadonlyEditorProv
             .replace(/>/g, "&gt;")
             .replace(/"/g, "&quot;")
             .replace(/'/g, "&#039;");
-    }
-
-    private sanitizeExportFileName(value: string, fallback: string): string {
-        const name = path.basename(value).replace(/[^a-zA-Z0-9._-]+/g, '-');
-        return name && name !== '.' && name !== '..' ? name : fallback;
-    }
-
-    private decodePngDataUrl(value: string): Uint8Array {
-        const prefix = 'data:image/png;base64,';
-        if (!value.startsWith(prefix)) {
-            throw new Error('invalid PNG data');
-        }
-        return Buffer.from(value.slice(prefix.length), 'base64');
     }
 }

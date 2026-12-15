@@ -1,6 +1,6 @@
 # OpenMC VSCode Extension
 
-A Visual Studio Code extension for inspecting OpenMC statepoint files. This extension provides a user-friendly interface to view tallies, meshes, general information, and simulation results from OpenMC HDF5 statepoint files.
+A Visual Studio Code extension for inspecting OpenMC output files. It provides a user-friendly interface to view tallies, meshes and simulation results from statepoint files, and also inspects `summary.h5`, depletion results, lost-particle restart files, source files (`source.h5`, `surface_source.h5` and MCPL) and `weight_windows.h5`.
 
 ## Features
 
@@ -36,6 +36,33 @@ A Visual Studio Code extension for inspecting OpenMC statepoint files. This exte
   - Per-nuclide activity in Bq using half-lives from the depletion chain configured by `OPENMC_CHAIN_FILE`, with a bundled simplified ENDF/B-VIII.1 chain as a fallback
   - Sortable material-composition columns and a **Show all** action for inspecting the complete depletion nuclide inventory
   - Total activity for the selected depletion material or combined material inventory
+- **Summary Viewer** (`summary.h5`):
+  - General information (versions, creation date, root universe) and counts
+  - Filterable, sortable tables of cells, surfaces, materials, universes, lattices, nuclides and tallies, each with CSV export
+  - Cross-linked detail panels: jump from a cell to its surfaces, fill material/universe/lattice and parent universe, or see every cell that uses a surface, material or universe
+  - Distributed cells show their number of instances and the distinct materials, temperature and density-multiplier ranges
+  - Material composition chart (linear/log, PNG export) and nuclide table with atom densities and atom fractions
+  - Lattice universe counts and per-axial-level universe grids
+- **Lost Particle Viewer** (`particle_*.h5`):
+  - Particle type, ID, batch/generation, run mode and the stored source state (position, direction, energy, weight, time)
+  - The nearest surfaces to the particle with boundary conditions, when a `summary.h5` is present in the same folder
+  - One-click copy of the `openmc --restart <file>` command
+  - **Folder view** of every lost particle in a directory: counts by particle type, batch and nearest surface, a position scatter plot (XY/XZ/YZ, coloured by type, batch or surface), an energy histogram, and a filterable table that opens individual files
+  - Note: OpenMC writes the particle's *source* state to the restart file so the history can be replayed; the location where it was lost is not stored
+- **Source Viewer** (`source.h5`, `surface_source.h5` from `surf_source_write`, MCPL `.mcpl` / `.mcpl.gz`):
+  - Statistics computed from every particle in the file (min/max/mean/σ and weighted mean of position, direction, energy, time and weight), streamed in chunks with a cancellable progress notification
+  - Counts and weights by particle type, by surface ID (surface sources) and by delayed group
+  - Histograms of energy, μ, time, weight and position, optionally weighted, per unit or per unit lethargy, with log axes and CSV/PNG export
+  - Position and position–energy scatter plots of a random sample (up to 100 000 particles) coloured by particle type or surface
+  - A table of the first 1000 particles with CSV export
+  - MCPL format versions 2 and 3 (single or double precision, gzip-compressed, universal PDG code/weight, user flags, header comments and blobs); MCPL units are converted to OpenMC units (MeV → eV, ms → s)
+  - Older source files that use OpenMC's legacy particle codes are detected from the file version
+- **Weight Windows Viewer** (`weight_windows.h5`):
+  - Every weight window set with its particle type, mesh (regular, rectilinear, cylindrical, spherical or unstructured), energy groups, survival ratio, max split and weight cutoff
+  - Per-group statistics of the lower bounds and the number of unset windows
+  - Heatmap of lower bounds, upper bounds or the upper/lower ratio for any energy group, plane and slice, with linear/log colour scale, zoom and CSV/PNG export; unset windows (bound ≤ 0) are shown in grey
+  - Click a mesh element to plot the bounds along any mesh axis through it and across all energy groups
+- **Content Detection**: every viewer reads the file's `filetype` attribute (or MCPL magic word) and shows the right view regardless of the file name
 - **User-Friendly Interface**: Clean, VSCode-themed interface with organized sections
 
 ## Installation
@@ -66,6 +93,23 @@ npm run package
 
 ## Usage
 
+### Opening Any OpenMC File
+
+- Run **OpenMC: Open File (auto-detect)** from the Command Palette, or right-click an `.h5`, `.mcpl` or `.mcpl.gz` file in the Explorer and choose **OpenMC: Open File (auto-detect)**. The file type is detected from its contents.
+- Files with OpenMC's default names open in the matching viewer automatically:
+
+| File | Viewer |
+| --- | --- |
+| `summary*.h5` | OpenMC Summary Viewer |
+| `particle_*.h5` | OpenMC Lost Particle Viewer |
+| `*source*.h5`, `*.mcpl`, `*.mcpl.gz` | OpenMC Source Viewer |
+| `weight_windows*.h5` | OpenMC Weight Windows Viewer |
+| `*depletion*.h5` | OpenMC Depletion Results Viewer |
+| any other `.h5` | "Open With..." → OpenMC Viewer (auto-detect) |
+
+- **OpenMC: Open Source File** opens a source file dialog filtered to `.h5`, `.mcpl` and `.mcpl.gz`.
+- **OpenMC: Show Lost Particles in Folder** (Command Palette, or right-click a folder or a `particle_*.h5` file) summarises all lost particles in a directory. The lost-particle viewer also has a button for this.
+
 ### Opening Statepoint Files
 
 There are two ways to open statepoint files:
@@ -78,7 +122,7 @@ There are two ways to open statepoint files:
 2. **File Explorer Method**:
    - Right-click on an `.h5` file in the VSCode file explorer
    - Select "Open With..."
-   - Choose "OpenMC Statepoint Viewer"
+   - Choose "OpenMC Viewer (auto-detect)"
 
 ### Opening Depletion Results Files
 
@@ -89,7 +133,7 @@ There are two ways to open statepoint files:
 
 2. **File Explorer Method**:
    - Files whose name contains `depletion` (e.g. `depletion_results.h5`) open in the depletion viewer directly
-   - For other names, right-click the `.h5` file, select "Open With..." and choose "OpenMC Statepoint Viewer" — depletion files are detected from their contents and shown in the depletion viewer automatically
+   - For other names, right-click the `.h5` file, select "Open With..." and choose "OpenMC Viewer (auto-detect)" — depletion files are detected from their contents and shown in the depletion viewer automatically
 
 ### Filtering Nuclides
 
@@ -159,7 +203,7 @@ Click on any tally to open a detailed modal view with:
 
 - Visual Studio Code 1.108.0 or higher
 - Node.js 18 or higher (only needed to build from source)
-- OpenMC statepoint or depletion results files in HDF5 format
+- OpenMC output files in HDF5 format, or MCPL particle files
 
 ## Extension Settings
 
@@ -169,12 +213,26 @@ This extension does not add any VSCode settings at this time.
 
 - Large statepoint files may take some time to load
 - Some advanced OpenMC features may not be fully displayed yet
+- The summary viewer does not draw the geometry; use `openmc-plotter` or `openmc.Universe.plot` for that
+- Nearest-surface distances for general quadrics and tori with elliptical cross sections are first-order estimates (marked ≈)
 
 ## Development
 
 ### Building
 ```bash
 npm run compile
+```
+
+### Testing
+```bash
+npm test
+```
+
+The tests use Node's built-in test runner and the small fixture files in `tests/fixtures/`. To regenerate
+the fixtures (requires `h5py` and `numpy`):
+
+```bash
+python3 tests/generate_fixtures.py
 ```
 
 ### Packaging

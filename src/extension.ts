@@ -1,68 +1,150 @@
 import * as vscode from 'vscode';
+import * as path from 'path';
 import { StatepointEditorProvider } from './statepointEditor';
 import { DepletionEditorProvider } from './depletionEditor';
 import { DepletionParser } from './depletionParser';
+import { SummaryEditorProvider } from './summaryEditor';
+import { ParticleRestartEditorProvider, showLostParticlesPanel } from './lostParticleEditor';
+import { SourceEditorProvider } from './sourceEditor';
+import { WeightWindowsEditorProvider } from './weightWindowsEditor';
+import { OpenMCEditorProvider, RendererRegistry } from './editorRouter';
+import { detectFileKind, OpenMCFileKind } from './fileTypes';
+
+/** Custom editor view types and the file kind each one falls back to. */
+export const VIEW_TYPES: Record<string, OpenMCFileKind> = {
+    'openmc.statepointViewer': 'statepoint',
+    'openmc.depletionViewer': 'depletion',
+    'openmc.summaryViewer': 'summary',
+    'openmc.particleRestartViewer': 'particleRestart',
+    'openmc.sourceViewer': 'source',
+    'openmc.weightWindowsViewer': 'weightWindows'
+};
+
+const KIND_TO_VIEW_TYPE: Partial<Record<OpenMCFileKind, string>> = {
+    statepoint: 'openmc.statepointViewer',
+    depletion: 'openmc.depletionViewer',
+    summary: 'openmc.summaryViewer',
+    particleRestart: 'openmc.particleRestartViewer',
+    source: 'openmc.sourceViewer',
+    mcpl: 'openmc.sourceViewer',
+    weightWindows: 'openmc.weightWindowsViewer'
+};
+
+async function pickFile(openLabel: string, filters: Record<string, string[]>): Promise<vscode.Uri | undefined> {
+    const result = await vscode.window.showOpenDialog({ canSelectMany: false, openLabel, filters });
+    return result?.[0];
+}
+
+const HDF5_FILTERS = { 'HDF5 Files': ['h5', 'hdf5'], 'All Files': ['*'] };
+
+/** Detects the file type and opens it with the matching OpenMC viewer. */
+async function openWithDetectedViewer(uri: vscode.Uri): Promise<void> {
+    let kind: OpenMCFileKind = 'unknown';
+    try {
+        kind = (await detectFileKind(uri.fsPath)).kind;
+    } catch (error) {
+        kind = 'unknown';
+    }
+    const viewType = KIND_TO_VIEW_TYPE[kind];
+    if (!viewType) {
+        vscode.window.showErrorMessage(
+            `${path.basename(uri.fsPath)} was not recognised as an OpenMC file (statepoint, summary, depletion results, particle restart, source, MCPL or weight windows).`
+        );
+        return;
+    }
+    await vscode.commands.executeCommand('vscode.openWith', uri, viewType);
+}
 
 export function activate(context: vscode.ExtensionContext) {
-    console.log('OpenMC Statepoint Inspector is now active');
+    const renderers: RendererRegistry = {
+        statepoint: new StatepointEditorProvider(context),
+        depletion: new DepletionEditorProvider(context),
+        summary: new SummaryEditorProvider(context),
+        particleRestart: new ParticleRestartEditorProvider(context),
+        source: new SourceEditorProvider(context),
+        weightWindows: new WeightWindowsEditorProvider(context)
+    };
+    renderers.mcpl = renderers.source;
 
-    const depletionProvider = new DepletionEditorProvider(context);
+    // Every viewer inspects the file contents and shows the matching view, so a
+    // file opened with the "wrong" editor (all are registered for *.h5
+    // patterns) still renders correctly.
+    for (const [viewType, fallbackKind] of Object.entries(VIEW_TYPES)) {
+        context.subscriptions.push(
+            vscode.window.registerCustomEditorProvider(viewType, new OpenMCEditorProvider(context, renderers, fallbackKind))
+        );
+    }
+
     context.subscriptions.push(
-        vscode.window.registerCustomEditorProvider('openmc.depletionViewer', depletionProvider)
-    );
-
-    // Register the custom editor providers. The statepoint provider falls back
-    // to the depletion provider when the opened file turns out to be depletion
-    // results, because both editors are registered for "*.h5".
-    const provider = new StatepointEditorProvider(context, depletionProvider);
-    context.subscriptions.push(
-        vscode.window.registerCustomEditorProvider('openmc.statepointViewer', provider)
-    );
-
-    // Register command to open statepoint files
-    const openStatepointCommand = vscode.commands.registerCommand('openmc.openStatepoint', async () => {
-        const options: vscode.OpenDialogOptions = {
-            canSelectMany: false,
-            openLabel: 'Open Statepoint File',
-            filters: {
-                'HDF5 Files': ['h5', 'hdf5'],
+        vscode.commands.registerCommand('openmc.openFile', async (uri?: vscode.Uri) => {
+            const target = uri instanceof vscode.Uri ? uri : await pickFile('Open OpenMC File', {
+                'OpenMC Files': ['h5', 'hdf5', 'mcpl', 'gz'],
                 'All Files': ['*']
+            });
+            if (target) {
+                await openWithDetectedViewer(target);
             }
-        };
+        }),
 
-        const fileUri = await vscode.window.showOpenDialog(options);
-        if (fileUri && fileUri[0]) {
-            await vscode.commands.executeCommand('vscode.openWith', fileUri[0], 'openmc.statepointViewer');
-        }
-    });
+        vscode.commands.registerCommand('openmc.openStatepoint', async () => {
+            const uri = await pickFile('Open Statepoint File', HDF5_FILTERS);
+            if (uri) {
+                await vscode.commands.executeCommand('vscode.openWith', uri, 'openmc.statepointViewer');
+            }
+        }),
 
-    // Register command to open depletion results files
-    const openDepletionCommand = vscode.commands.registerCommand('openmc.openDepletionResults', async () => {
-        const options: vscode.OpenDialogOptions = {
-            canSelectMany: false,
-            openLabel: 'Open Depletion Results File',
-            filters: {
-                'HDF5 Files': ['h5', 'hdf5'],
+        vscode.commands.registerCommand('openmc.openDepletionResults', async () => {
+            const uri = await pickFile('Open Depletion Results File', HDF5_FILTERS);
+            if (uri) {
+                const isDepletion = await new DepletionParser().isDepletionFile(uri.fsPath);
+                if (!isDepletion) {
+                    vscode.window.showWarningMessage(
+                        'The selected file does not look like an OpenMC depletion results file. Opening it anyway.'
+                    );
+                }
+                await vscode.commands.executeCommand('vscode.openWith', uri, 'openmc.depletionViewer');
+            }
+        }),
+
+        vscode.commands.registerCommand('openmc.openSourceFile', async () => {
+            const uri = await pickFile('Open Source File', {
+                'Source Files': ['h5', 'hdf5', 'mcpl', 'gz'],
                 'All Files': ['*']
+            });
+            if (uri) {
+                await vscode.commands.executeCommand('vscode.openWith', uri, 'openmc.sourceViewer');
             }
-        };
+        }),
 
-        const fileUri = await vscode.window.showOpenDialog(options);
-        if (fileUri && fileUri[0]) {
-            const parser = new DepletionParser();
-            const isDepletion = await parser.isDepletionFile(fileUri[0].fsPath);
-            if (!isDepletion) {
-                vscode.window.showWarningMessage(
-                    'The selected file does not look like an OpenMC depletion results file. Opening it anyway.'
-                );
+        vscode.commands.registerCommand('openmc.showLostParticles', async (uri?: vscode.Uri) => {
+            let directory = uri instanceof vscode.Uri ? uri.fsPath : undefined;
+            if (directory) {
+                try {
+                    const stat = await vscode.workspace.fs.stat(vscode.Uri.file(directory));
+                    if (stat.type !== vscode.FileType.Directory) {
+                        directory = path.dirname(directory);
+                    }
+                } catch (error) {
+                    directory = undefined;
+                }
             }
-            await vscode.commands.executeCommand('vscode.openWith', fileUri[0], 'openmc.depletionViewer');
-        }
-    });
-
-    context.subscriptions.push(openStatepointCommand, openDepletionCommand);
+            if (!directory) {
+                const picked = await vscode.window.showOpenDialog({
+                    canSelectFiles: false,
+                    canSelectFolders: true,
+                    canSelectMany: false,
+                    openLabel: 'Show Lost Particles',
+                    defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri
+                });
+                directory = picked?.[0]?.fsPath;
+            }
+            if (directory) {
+                await showLostParticlesPanel(context, directory);
+            }
+        })
+    );
 }
 
 export function deactivate() {
-    console.log('OpenMC Statepoint Inspector is now deactivated');
+    // Nothing to clean up; subscriptions are disposed by VS Code.
 }
