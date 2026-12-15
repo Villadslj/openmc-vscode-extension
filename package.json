@@ -1,7 +1,7 @@
 {
   "name": "openmc-vscode-extension",
   "displayName": "OpenMC Statepoint Inspector",
-  "description": "VSCode extension for inspecting OpenMC statepoint files",
+  "description": "VSCode extension for inspecting OpenMC output files: statepoints, summary.h5, depletion results, lost particle restart files, source files (source.h5, surface_source.h5, MCPL) and weight windows",
   "version": "0.3.5",
   "publisher": "openmc",
   "engines": {
@@ -21,18 +21,30 @@
   "contributes": {
     "commands": [
       {
+        "command": "openmc.openFile",
+        "title": "OpenMC: Open File (auto-detect)"
+      },
+      {
         "command": "openmc.openStatepoint",
         "title": "OpenMC: Open Statepoint File"
       },
       {
         "command": "openmc.openDepletionResults",
         "title": "OpenMC: Open Depletion Results File"
+      },
+      {
+        "command": "openmc.openSourceFile",
+        "title": "OpenMC: Open Source File (source.h5, surface_source.h5, MCPL)"
+      },
+      {
+        "command": "openmc.showLostParticles",
+        "title": "OpenMC: Show Lost Particles in Folder"
       }
     ],
     "customEditors": [
       {
         "viewType": "openmc.statepointViewer",
-        "displayName": "OpenMC Statepoint Viewer",
+        "displayName": "OpenMC Viewer (auto-detect)",
         "selector": [
           {
             "filenamePattern": "*.h5"
@@ -49,14 +61,75 @@
           }
         ],
         "priority": "default"
+      },
+      {
+        "viewType": "openmc.summaryViewer",
+        "displayName": "OpenMC Summary Viewer",
+        "selector": [
+          {
+            "filenamePattern": "summary*.h5"
+          }
+        ],
+        "priority": "default"
+      },
+      {
+        "viewType": "openmc.particleRestartViewer",
+        "displayName": "OpenMC Lost Particle Viewer",
+        "selector": [
+          {
+            "filenamePattern": "particle_*.h5"
+          }
+        ],
+        "priority": "default"
+      },
+      {
+        "viewType": "openmc.sourceViewer",
+        "displayName": "OpenMC Source Viewer",
+        "selector": [
+          {
+            "filenamePattern": "*source*.h5"
+          },
+          {
+            "filenamePattern": "*.mcpl"
+          },
+          {
+            "filenamePattern": "*.mcpl.gz"
+          }
+        ],
+        "priority": "default"
+      },
+      {
+        "viewType": "openmc.weightWindowsViewer",
+        "displayName": "OpenMC Weight Windows Viewer",
+        "selector": [
+          {
+            "filenamePattern": "weight_windows*.h5"
+          }
+        ],
+        "priority": "default"
       }
-    ]
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "openmc.openFile",
+          "when": "resourceExtname == .h5 || resourceExtname == .mcpl || resourceFilename =~ /\\.mcpl\\.gz$/",
+          "group": "navigation@90"
+        },
+        {
+          "command": "openmc.showLostParticles",
+          "when": "explorerResourceIsFolder || resourceFilename =~ /^particle_.*\\.h5$/",
+          "group": "navigation@91"
+        }
+      ]
+    }
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "package": "vsce package"
+    "package": "vsce package",
+    "test": "npm run compile && node --test \"out/test/**/*.test.js\""
   },
   "keywords": [
     "openmc",
@@ -64,7 +137,12 @@
     "simulation",
     "hdf5",
     "statepoint",
-    "depletion"
+    "depletion",
+    "summary",
+    "source",
+    "mcpl",
+    "weight windows",
+    "lost particles"
   ],
   "repository": {
     "type": "git",

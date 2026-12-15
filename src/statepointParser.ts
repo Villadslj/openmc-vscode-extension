@@ -1,4 +1,4 @@
-import * as fs from 'fs';
+import { withH5File } from './h5util';
 
 export interface MeshInfo {
     id: number;
@@ -49,77 +49,39 @@ export interface StatepointData {
 }
 
 export class StatepointParser {
-    private h5wasm: any;
-    private initialized: boolean = false;
-    
     // Constants for formatting
     private readonly DECIMAL_PRECISION = 6;
 
     constructor() {}
 
-    private async ensureInitialized(): Promise<void> {
-        if (!this.initialized) {
-            this.h5wasm = await import('h5wasm');
-            await this.h5wasm.ready;
-            this.initialized = true;
-        }
-    }
-
     async parseFile(filePath: string): Promise<StatepointData> {
-        await this.ensureInitialized();
-
         try {
-            // Read the file into a buffer
-            const fileBuffer = fs.readFileSync(filePath);
-            const uint8Array = new Uint8Array(fileBuffer);
+            return await withH5File(filePath, h5file => {
+                const data: StatepointData = {
+                    generalInfo: {},
+                    tallies: [],
+                    meshes: [],
+                    summary: {}
+                };
 
-            // Create a temporary file in the h5wasm virtual filesystem
-            const tempFileName = '/temp_statepoint.h5';
-            this.h5wasm.FS.writeFile(tempFileName, uint8Array);
+                // Extract general information
+                data.generalInfo = this.extractGeneralInfo(h5file);
 
-            // Open the HDF5 file
-            const h5file = new this.h5wasm.File(tempFileName, 'r');
+                // Extract meshes first, so mesh filters can be linked to their geometry
+                data.meshes = this.extractMeshes(h5file);
+                const meshMap = this.buildMeshMap(data.meshes);
 
-            const data: StatepointData = {
-                generalInfo: {},
-                tallies: [],
-                meshes: [],
-                summary: {}
-            };
+                // Extract filters first (used by tallies)
+                data.filters = this.extractFilters(h5file, meshMap);
 
-            // Extract general information
-            data.generalInfo = this.extractGeneralInfo(h5file);
+                data.tallies = this.extractTallies(h5file, data.filters, this.getNumRealizations(h5file));
 
-            // Extract meshes first, so mesh filters can be linked to their geometry
-            data.meshes = this.extractMeshes(h5file);
-            const meshMap = this.buildMeshMap(data.meshes);
+                // Extract summary statistics
+                data.summary = this.extractSummary(h5file);
 
-            // Extract tallies
-            // Extract filters first (used by tallies)
-            data.filters = this.extractFilters(h5file, meshMap);
-
-            data.tallies = this.extractTallies(h5file, data.filters, this.getNumRealizations(h5file));
-
-            // Extract summary statistics
-            data.summary = this.extractSummary(h5file);
-
-            h5file.close();
-
-            // Clean up the temporary file
-            try {
-                this.h5wasm.FS.unlink(tempFileName);
-            } catch (e) {
-                // Ignore errors when cleaning up
-            }
-
-            return data;
+                return data;
+            });
         } catch (error) {
-            // Clean up temporary file on error
-            try {
-                this.h5wasm.FS.unlink('/temp_statepoint.h5');
-            } catch (e) {
-                // Ignore errors when cleaning up
-            }
             throw new Error(`Failed to parse statepoint file: ${error instanceof Error ? error.message : String(error)}`);
         }
     }

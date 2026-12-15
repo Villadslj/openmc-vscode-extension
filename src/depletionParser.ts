@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { withH5File } from './h5util';
 
 export interface DepletionMaterial {
     id: string;
@@ -39,27 +40,12 @@ const SECONDS_PER_DAY = 86400;
 const BUNDLED_CHAIN_PATH = path.join(__dirname, '..', 'resources', 'default-chain.xml');
 
 export class DepletionParser {
-    private h5wasm: any;
-    private initialized: boolean = false;
-
-    private async ensureInitialized(): Promise<void> {
-        if (!this.initialized) {
-            this.h5wasm = await import('h5wasm');
-            await this.h5wasm.ready;
-            this.initialized = true;
-        }
-    }
-
     /**
      * Returns true when the given HDF5 file is an OpenMC depletion results file.
      */
     async isDepletionFile(filePath: string): Promise<boolean> {
-        await this.ensureInitialized();
-        const tempFileName = `/temp_depletion_probe_${Date.now()}.h5`;
         try {
-            this.h5wasm.FS.writeFile(tempFileName, new Uint8Array(fs.readFileSync(filePath)));
-            const h5file = new this.h5wasm.File(tempFileName, 'r');
-            try {
+            return await withH5File(filePath, h5file => {
                 const fileType = this.readAttr(h5file, 'filetype');
                 if (typeof fileType === 'string' && fileType.length > 0) {
                     // A self-declared file type is authoritative in both directions.
@@ -67,25 +53,15 @@ export class DepletionParser {
                 }
                 const keys: string[] = h5file.keys();
                 return keys.includes('number') && keys.includes('nuclides') && keys.includes('materials');
-            } finally {
-                h5file.close();
-            }
+            });
         } catch (e) {
             return false;
-        } finally {
-            this.unlink(tempFileName);
         }
     }
 
     async parseFile(filePath: string): Promise<DepletionData> {
-        await this.ensureInitialized();
-
-        const tempFileName = `/temp_depletion_${Date.now()}.h5`;
         try {
-            this.h5wasm.FS.writeFile(tempFileName, new Uint8Array(fs.readFileSync(filePath)));
-            const h5file = new this.h5wasm.File(tempFileName, 'r');
-
-            try {
+            return await withH5File(filePath, h5file => {
                 const warnings: string[] = [];
 
                 const numberDs = this.getDataset(h5file, 'number');
@@ -137,21 +113,9 @@ export class DepletionParser {
                     activityStatus: activityData.status,
                     warnings
                 };
-            } finally {
-                h5file.close();
-            }
+            });
         } catch (error) {
             throw new Error(`Failed to parse depletion results file: ${error instanceof Error ? error.message : String(error)}`);
-        } finally {
-            this.unlink(tempFileName);
-        }
-    }
-
-    private unlink(fileName: string): void {
-        try {
-            this.h5wasm.FS.unlink(fileName);
-        } catch (e) {
-            // Ignore clean-up errors
         }
     }
 
